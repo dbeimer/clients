@@ -11,7 +11,7 @@ import {
 // eslint-disable-next-line no-restricted-imports
 import { KeyService } from "@bitwarden/key-management";
 // eslint-disable-next-line no-restricted-imports
-import { EncryptService, LegacyCompatKeyService } from "@bitwarden/legacy-crypto";
+import { EncryptService } from "@bitwarden/legacy-crypto";
 // @bitwarden/organization-invite-link imports back from @bitwarden/common (BaseResponse,
 // ApiService, etc.), so this is a circular dependency in the static import graph. It
 // resolves at runtime because both libraries reach each other only through abstractions
@@ -44,6 +44,7 @@ import { MasterPasswordPolicyOptions } from "../../../../admin-console/models/do
 import { Policy } from "../../../../admin-console/models/domain/policy";
 import { OrganizationKeysRequest } from "../../../../admin-console/models/request/organization-keys.request";
 import { FeatureFlag } from "../../../../enums/feature-flag.enum";
+import { OrganizationKeysService } from "../../../../key-management/keys/services/abstractions/organization-keys.service";
 import { ErrorResponse } from "../../../../models/response/error.response";
 import { ConfigService } from "../../../../platform/abstractions/config/config.service";
 import { I18nService } from "../../../../platform/abstractions/i18n.service";
@@ -51,7 +52,6 @@ import { LogService } from "../../../../platform/abstractions/log.service";
 import { asUuid, SdkService } from "../../../../platform/abstractions/sdk/sdk.service";
 import { Utils } from "../../../../platform/misc/utils";
 import { GlobalState, GlobalStateProvider } from "../../../../platform/state";
-import { OrgKey } from "../../../../types/key";
 import { DeepLinkRedirectService } from "../../../deep-link-redirect";
 import { LogoutService } from "../../../logout";
 import { OrgInviteKind } from "../../enums/org-invite-kind.enum";
@@ -100,7 +100,7 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
     private readonly apiService: ApiService,
     private readonly logoutService: LogoutService,
     private readonly keyService: KeyService,
-    private readonly legacyCompatKeyService: LegacyCompatKeyService,
+    private readonly organizationKeysService: OrganizationKeysService,
     private readonly encryptService: EncryptService,
     private readonly policyApiService: PolicyApiServiceAbstraction,
     private readonly policyService: PolicyService,
@@ -690,31 +690,17 @@ export class DefaultOrganizationInviteService implements OrganizationInviteServi
     invite: DirectOrganizationInvite,
     userId: UserId,
   ): Promise<OrganizationUserAcceptInitRequest> {
-    const [encryptedOrgKey, orgKey] = await this.legacyCompatKeyService.makeOrgKey<OrgKey>(
-      userId,
-      UnsignedSharedKeyNamespace.OrganizationKey,
-    );
-    const [orgPublicKey, encryptedOrgPrivateKey] =
-      await this.legacyCompatKeyService.makeKeyPair(orgKey);
     const vfo1Enabled = await this.configService.getFeatureFlag(FeatureFlag.VFO1Foundation);
-    const collection = await this.encryptService.encryptString(
+    const keys = await this.organizationKeysService.makeOrganizationKeys(
+      userId,
       this.i18nService.t(vfo1Enabled ? "defaultSharedFolder" : "defaultCollection"),
-      orgKey,
     );
-
-    if (
-      encryptedOrgKey.encryptedString == null ||
-      encryptedOrgPrivateKey.encryptedString == null ||
-      collection.encryptedString == null
-    ) {
-      throw new Error("Failed to encrypt organization init data.");
-    }
 
     return new OrganizationUserAcceptInitRequest(
       invite.token,
-      encryptedOrgKey.encryptedString,
-      new OrganizationKeysRequest(orgPublicKey, encryptedOrgPrivateKey.encryptedString),
-      collection.encryptedString,
+      keys.encryptedOrganizationKey,
+      new OrganizationKeysRequest(keys.publicKey, keys.encryptedPrivateKey),
+      keys.encryptedCollectionName,
     );
   }
 

@@ -9,7 +9,7 @@ import { newGuid } from "@bitwarden/guid";
 // eslint-disable-next-line no-restricted-imports
 import { KeyService } from "@bitwarden/key-management";
 // eslint-disable-next-line no-restricted-imports
-import { EncryptService, EncString, LegacyCompatKeyService } from "@bitwarden/legacy-crypto";
+import { EncryptService, EncString } from "@bitwarden/legacy-crypto";
 import { OrganizationInviteLinkApiService } from "@bitwarden/organization-invite-link";
 import { UnsignedSharedKeyNamespace } from "@bitwarden/sdk-internal";
 import { UserId } from "@bitwarden/user-core";
@@ -25,13 +25,16 @@ import { Policy } from "../../../../admin-console/models/domain/policy";
 import { ResetPasswordPolicyOptions } from "../../../../admin-console/models/domain/reset-password-policy-options";
 import { OrganizationKeysResponse } from "../../../../admin-console/models/response/organization-keys.response";
 import { FeatureFlag } from "../../../../enums/feature-flag.enum";
+import {
+  NewOrganizationKeys,
+  OrganizationKeysService,
+} from "../../../../key-management/keys/services/abstractions/organization-keys.service";
 import { ErrorResponse } from "../../../../models/response/error.response";
 import { ConfigService } from "../../../../platform/abstractions/config/config.service";
 import { I18nService } from "../../../../platform/abstractions/i18n.service";
 import { LogService } from "../../../../platform/abstractions/log.service";
 import { Utils } from "../../../../platform/misc/utils";
 import { MockSdkService } from "../../../../platform/spec/mock-sdk.service";
-import { OrgKey } from "../../../../types/key";
 import { DeepLinkRedirectService } from "../../../deep-link-redirect";
 import { LogoutService } from "../../../logout";
 import { OrgInviteKind } from "../../enums/org-invite-kind.enum";
@@ -42,12 +45,19 @@ import { OpenOrgInviteAcceptResult } from "../../types/open-org-invite-accept-re
 import { DefaultOrganizationInviteService } from "./default-organization-invite.service";
 import { EMAIL_SEALED_OPEN_ORG_INVITE_SECRET_RECORD_DISK_LOCAL } from "./sealed-open-org-invite-secret.state";
 
+const NEW_ORGANIZATION_KEYS: NewOrganizationKeys = {
+  encryptedOrganizationKey: "encrypted-org-key",
+  publicKey: "orgPublicKey",
+  encryptedPrivateKey: "encrypted-private-key",
+  encryptedCollectionName: "encrypted-collection-name",
+};
+
 describe("DefaultOrganizationInviteService", () => {
   let sut: DefaultOrganizationInviteService;
   let apiService: MockProxy<ApiService>;
   let logoutService: MockProxy<LogoutService>;
   let keyService: MockProxy<KeyService>;
-  let legacyCompatKeyService: MockProxy<LegacyCompatKeyService>;
+  let organizationKeysService: MockProxy<OrganizationKeysService>;
   let encryptService: MockProxy<EncryptService>;
   let policyApiService: MockProxy<PolicyApiServiceAbstraction>;
   let policyService: MockProxy<PolicyService>;
@@ -67,7 +77,7 @@ describe("DefaultOrganizationInviteService", () => {
     apiService = mock();
     logoutService = mock();
     keyService = mock();
-    legacyCompatKeyService = mock();
+    organizationKeysService = mock();
     encryptService = mock();
     policyApiService = mock();
     policyService = mock();
@@ -88,7 +98,7 @@ describe("DefaultOrganizationInviteService", () => {
       apiService,
       logoutService,
       keyService,
-      legacyCompatKeyService,
+      organizationKeysService,
       encryptService,
       policyApiService,
       policyService,
@@ -213,27 +223,18 @@ describe("DefaultOrganizationInviteService", () => {
     const acceptOrgUrl = "/accept-organization?token=xyz&email=user@example.com";
 
     it("initializes an organization when given an invite where initOrganization is true", async () => {
-      const mockOrgKey = "orgPrivateKey" as unknown as OrgKey;
-      legacyCompatKeyService.makeOrgKey.mockResolvedValue([
-        { encryptedString: "string" } as EncString,
-        mockOrgKey,
-      ]);
-      legacyCompatKeyService.makeKeyPair.mockResolvedValue([
-        "orgPublicKey",
-        { encryptedString: "string" } as EncString,
-      ]);
-      encryptService.encryptString.mockResolvedValue({ encryptedString: "string" } as EncString);
+      organizationKeysService.makeOrganizationKeys.mockResolvedValue(NEW_ORGANIZATION_KEYS);
+      i18nService.t.mockReturnValue("Default collection");
       const invite = createOrgInvite({ initOrganization: true });
 
       const result = await sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl);
 
       expect(result).toBe(true);
       expect(organizationUserApiService.postOrganizationUserAcceptInit).toHaveBeenCalled();
-      expect(legacyCompatKeyService.makeOrgKey).toHaveBeenCalledWith(
+      expect(organizationKeysService.makeOrganizationKeys).toHaveBeenCalledWith(
         activeUserId,
-        UnsignedSharedKeyNamespace.OrganizationKey,
+        "Default collection",
       );
-      expect(legacyCompatKeyService.makeKeyPair).toHaveBeenCalledWith(mockOrgKey);
       expect(apiService.refreshIdentityToken).toHaveBeenCalled();
       expect(organizationUserApiService.postOrganizationUserAccept).not.toHaveBeenCalled();
       expect(logoutService.logout).not.toHaveBeenCalled();
@@ -242,15 +243,7 @@ describe("DefaultOrganizationInviteService", () => {
     });
 
     it("names the default collection using the collection terminology when the VFO1 flag is off", async () => {
-      legacyCompatKeyService.makeOrgKey.mockResolvedValue([
-        { encryptedString: "string" } as EncString,
-        "orgPrivateKey" as unknown as OrgKey,
-      ]);
-      legacyCompatKeyService.makeKeyPair.mockResolvedValue([
-        "orgPublicKey",
-        { encryptedString: "string" } as EncString,
-      ]);
-      encryptService.encryptString.mockResolvedValue({ encryptedString: "string" } as EncString);
+      organizationKeysService.makeOrganizationKeys.mockResolvedValue(NEW_ORGANIZATION_KEYS);
       configService.getFeatureFlag.mockResolvedValue(false);
 
       await sut.validateAndAcceptDirectOrgInvite(
@@ -264,15 +257,7 @@ describe("DefaultOrganizationInviteService", () => {
     });
 
     it("names the default collection using the shared-folder terminology when the VFO1 flag is on", async () => {
-      legacyCompatKeyService.makeOrgKey.mockResolvedValue([
-        { encryptedString: "string" } as EncString,
-        "orgPrivateKey" as unknown as OrgKey,
-      ]);
-      legacyCompatKeyService.makeKeyPair.mockResolvedValue([
-        "orgPublicKey",
-        { encryptedString: "string" } as EncString,
-      ]);
-      encryptService.encryptString.mockResolvedValue({ encryptedString: "string" } as EncString);
+      organizationKeysService.makeOrganizationKeys.mockResolvedValue(NEW_ORGANIZATION_KEYS);
       configService.getFeatureFlag.mockResolvedValue(true);
 
       await sut.validateAndAcceptDirectOrgInvite(
@@ -470,59 +455,6 @@ describe("DefaultOrganizationInviteService", () => {
       const stored = await sut.getOrganizationInvite();
       expect(stored).toBeNull();
       expect(logoutService.logout).not.toHaveBeenCalled();
-    });
-
-    describe("acceptDirectOrgInviteAndInitOrganization encryption guards", () => {
-      const mockOrgKey = "orgPrivateKey" as unknown as OrgKey;
-      let invite: DirectOrganizationInvite;
-
-      beforeEach(() => {
-        invite = createOrgInvite({ initOrganization: true });
-        legacyCompatKeyService.makeOrgKey.mockResolvedValue([
-          { encryptedString: "string" } as EncString,
-          mockOrgKey,
-        ]);
-        legacyCompatKeyService.makeKeyPair.mockResolvedValue([
-          "orgPublicKey",
-          { encryptedString: "string" } as EncString,
-        ]);
-        encryptService.encryptString.mockResolvedValue({ encryptedString: "string" } as EncString);
-      });
-
-      it("throws when the encrypted org key has a null encryptedString", async () => {
-        legacyCompatKeyService.makeOrgKey.mockResolvedValue([
-          { encryptedString: null } as unknown as EncString,
-          mockOrgKey,
-        ]);
-
-        await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
-        ).rejects.toThrow("Failed to encrypt organization init data.");
-        expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
-      });
-
-      it("throws when the encrypted org private key has a null encryptedString", async () => {
-        legacyCompatKeyService.makeKeyPair.mockResolvedValue([
-          "orgPublicKey",
-          { encryptedString: null } as unknown as EncString,
-        ]);
-
-        await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
-        ).rejects.toThrow("Failed to encrypt organization init data.");
-        expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
-      });
-
-      it("throws when the encrypted default collection has a null encryptedString", async () => {
-        encryptService.encryptString.mockResolvedValue({
-          encryptedString: null,
-        } as unknown as EncString);
-
-        await expect(
-          sut.validateAndAcceptDirectOrgInvite(invite, activeUserId, acceptOrgUrl),
-        ).rejects.toThrow("Failed to encrypt organization init data.");
-        expect(organizationUserApiService.postOrganizationUserAcceptInit).not.toHaveBeenCalled();
-      });
     });
 
     describe("reset password enrollment errors", () => {
